@@ -346,7 +346,7 @@ def install_printer_windows(
 
     require_km = not custom_driver_path
     if require_km:
-        log("[KM 테스트] 기존 설치 드라이버 대신 기본 KM 패키지를 설치합니다.")
+        log("기존 설치 드라이버 대신 기본 KM 패키지를 설치합니다.")
     src = ensure_driver_package(custom_driver_path, log_cb=log_cb, prefer_default=require_km)
     if require_km and not src:
         return InstallStepResult(False, "KM 드라이버 패키지 준비 실패", "기본 KM 패키지를 다운로드할 수 없습니다. 인터넷 연결을 확인해 주세요.")
