@@ -51,15 +51,17 @@ def _build_clean_km_devmode_b64(printer_name: str) -> str:
 def _build_km_excel_preference_script() -> str:
     r"""Set the separate per-user Excel preference used by the bundled KM driver.
 
-    koawyjau's preference reader uses REG_DWORD ExcelJobCtrl under
-    HKCU\Software\KONICA MINOLTA\<driver name>\<printer name>, independently
-    of the DEVMODE field. Set both views for 32-bit and 64-bit applications.
-    Keep this limited to the driver whose storage layout has been inspected.
+    Confirmed on the SINDOH driver: REG_DWORD ExcelJobCtrl is read from
+    HKCU\Software\SINDOH\<driver name>\<printer name>, independently of
+    the DEVMODE field. Set both views for 32-bit and 64-bit applications.
+    Use RegistryKey directly: the PowerShell registry provider converts the
+    '/' characters in the driver name into key separators.
+    Keep this limited to the driver whose storage layout has been verified.
     """
     return r'''
 if ($chosenDriver -eq 'SINDOH D470/D740/CM Series PCL') {
     try {
-        $excelPath = 'Software\KONICA MINOLTA\' + $chosenDriver + '\' + $printerName
+        $excelPath = 'Software\SINDOH\' + $chosenDriver + '\' + $printerName
         foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64, [Microsoft.Win32.RegistryView]::Registry32)) {
             $userHive = $null
             $excelKey = $null

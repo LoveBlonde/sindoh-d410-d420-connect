@@ -12,9 +12,12 @@ class ExcelPreferenceTests(unittest.TestCase):
     def run_script(self, driver):
         # Exercise the real registry APIs in an isolated, disposable HKCU tree.
         root = "Software\\SindohConnectTests\\" + uuid.uuid4().hex
-        preference = _build_km_excel_preference_script().replace(
-            "Software\\KONICA MINOLTA", root
-        )
+        preference = _build_km_excel_preference_script()
+        # The namespace is part of the driver contract, not an arbitrary vendor
+        # label. The former KONICA MINOLTA path saved successfully but was ignored.
+        self.assertIn("'Software\\SINDOH\\'", preference)
+        self.assertNotIn('KONICA MINOLTA', preference)
+        preference = preference.replace("Software\\SINDOH", root)
         script = r'''
 $ErrorActionPreference = 'Stop'
 $chosenDriver = '__DRIVER__'
