@@ -228,9 +228,14 @@ def find_local_driver_source(custom_path: Optional[str] = None) -> Optional[Path
 def ensure_driver_package(
     custom_path: Optional[str] = None,
     log_cb: Optional[Callable[[str], None]] = None,
+    prefer_default: bool = False,
 ) -> Optional[Path]:
     """Find or download the KM/Sindoh PCL driver package."""
-    existing = find_local_driver_source(custom_path)
+    if prefer_default:
+        cached = get_project_drivers_dir() / "windows" / "KM_Default_Driver.zip"
+        existing = cached if cached.is_file() and zipfile.is_zipfile(cached) else None
+    else:
+        existing = find_local_driver_source(custom_path)
     if existing:
         if log_cb:
             log_cb(f"로컬 드라이버 패키지 확인됨: {existing.name}")
@@ -339,15 +344,15 @@ def install_printer_windows(
     port_name = f"IP_{ip}"
     log(f"[Windows] 프린터 설치 준비: {printer_name} ({port_name})")
 
-    existing_win_drv = _find_installed_windows_driver() if not custom_driver_path else None
-    if existing_win_drv:
-        log(f"이미 설치된 신도리코/KM 드라이버 확인됨: {existing_win_drv}")
-        src = None
-    else:
-        src = ensure_driver_package(custom_driver_path, log_cb=log_cb)
+    require_km = not custom_driver_path
+    if require_km:
+        log("[KM 테스트] 기존 설치 드라이버 대신 기본 KM 패키지를 설치합니다.")
+    src = ensure_driver_package(custom_driver_path, log_cb=log_cb, prefer_default=require_km)
+    if require_km and not src:
+        return InstallStepResult(False, "KM 드라이버 패키지 준비 실패", "기본 KM 패키지를 다운로드할 수 없습니다. 인터넷 연결을 확인해 주세요.")
     extracted_dir: Optional[Path] = None
     inf_files: List[Path] = []
-    candidate_driver_names: List[str] = [existing_win_drv] if existing_win_drv else []
+    candidate_driver_names: List[str] = []
 
     try:
         if src:
@@ -368,8 +373,14 @@ def install_printer_windows(
                 if n not in candidate_driver_names:
                     candidate_driver_names.append(n)
 
-        # Prioritize color-capable D410 / D420 / D470 / Universal / PS Class Driver (avoid monochrome-only PCL6 Class Driver)
-        for fallback_name in (
+        if require_km:
+            km_driver = "SINDOH D470/D740/CM Series PCL"
+            if km_driver not in candidate_driver_names:
+                return InstallStepResult(False, "KM 드라이버 패키지 확인 실패", "패키지에 SINDOH D470/D740/CM Series PCL 드라이버가 없습니다.")
+            candidate_driver_names = [km_driver]
+
+        # Custom driver selection retains the existing fallback behavior.
+        for fallback_name in (() if require_km else (
             "SINDOH D410/D420 Series PCL",
             "SINDOH D410/D420 PCL",
             "SINDOH D400 Series PCL",
@@ -378,7 +389,7 @@ def install_printer_windows(
             "Microsoft PS Class Driver",
             "Microsoft IPP Class Driver",
             "Microsoft PCL6 Class Driver",
-        ):
+        )):
             if fallback_name not in candidate_driver_names:
                 candidate_driver_names.append(fallback_name)
 
@@ -424,6 +435,11 @@ foreach ($n in $candidates) {{
         break
     }}
 }}
+
+if (-not $chosenDriver -and ${'true' if require_km else 'false'}) {{
+    throw 'KM driver registration failed: SINDOH D470/D740/CM Series PCL'
+}}
+Write-Output "SELECTED_DRIVER=$chosenDriver"
 
 if (-not $chosenDriver) {{
     $existing = Get-PrinterDriver | Where-Object {{
@@ -519,6 +535,9 @@ Write-Output "SUCCESS_DRIVER=$chosenDriver"
                 pass
 
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        selected = re.search(r"SELECTED_DRIVER=(.+)", out)
+        if selected:
+            log(f"설치에 선택된 드라이버: {selected.group(1).strip()}")
         if "SUCCESS_EXCEL_JOB_CTRL=0" in out:
             log("MS-Excel에 의한 작업 분할 억제: 해제 설정 저장 확인 (32/64비트)")
         excel_warning = re.search(r"WARNING_EXCEL_JOB_CTRL=(.+)", out)

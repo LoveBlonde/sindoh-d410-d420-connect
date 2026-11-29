@@ -92,5 +92,9 @@ jobs:
             gh release upload "$TAG" release-assets/D410-D420-Connect-Windows.zip --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release_notes.md
           else
-            gh release create "$TAG" release-assets/D410-D420-Connect-Windows.zip --repo "$GITHUB_REPOSITORY" --title "D410/D420 Connect $TAG (Windows Bundle)" --notes-file release_notes.md --latest
+            RELEASE_FLAGS=(--latest)
+            if [[ "$TAG" == *-test.* ]]; then
+              RELEASE_FLAGS=(--prerelease --latest=false)
+            fi
+            gh release create "$TAG" release-assets/D410-D420-Connect-Windows.zip --repo "$GITHUB_REPOSITORY" --title "D410/D420 Connect $TAG (Windows Bundle)" --notes-file release_notes.md "${RELEASE_FLAGS[@]}"
           fi
