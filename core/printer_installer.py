@@ -429,10 +429,11 @@ try {{
 # Apply clean KM/Sindoh PCL DevMode (Color=Auto, Duplex=OneSided, Excel/PowerPoint/ThinLine checkboxes ALL OFF)
 if ($chosenDriver -eq 'SINDOH D470/D740/CM Series PCL') {{
     try {{
-        $cleanBytes = [Convert]::FromBase64String('{clean_dm_b64}')
+        $cleanB64 = '{clean_dm_b64}'
+        $cleanBytes = [Convert]::FromBase64String($cleanB64)
         $cfg = Get-PrintConfiguration -PrinterName $printerName -ErrorAction SilentlyContinue
         if ($cfg -and $cfg.PrintTicketXML -match '(<psf:ParameterInit name="[^"]*:PageDevmodeSnapshot"><psf:Value[^>]*>)([^<]+)(</psf:Value>)') {{
-            $newXml = $cfg.PrintTicketXML.Replace($Matches[2], '{clean_dm_b64}')
+            $newXml = $cfg.PrintTicketXML.Replace($Matches[2], $cleanB64)
             Set-PrintConfiguration -PrinterName $printerName -PrintTicketXML $newXml -ErrorAction SilentlyContinue
         }}
         $regPrinter = "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Printers\\$printerName"
@@ -462,12 +463,20 @@ if (${'true' if set_default else 'false'}) {{
 Write-Output "SUCCESS_DRIVER=$chosenDriver"
 """
         log("TCP/IP 포트 생성 및 프린터 큐 등록 실행 중...")
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
-            capture_output=True,
-            text=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        ps_file = Path(tempfile.gettempdir()) / f"sindoh_install_{os.getpid()}.ps1"
+        try:
+            ps_file.write_text(ps_script, encoding="utf-8-sig")
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps_file)],
+                capture_output=True,
+                text=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        finally:
+            try:
+                ps_file.unlink(missing_ok=True)
+            except Exception:
+                pass
 
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
         m = re.search(r"SUCCESS_DRIVER=(.+)", out)
