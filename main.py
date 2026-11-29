@@ -121,6 +121,7 @@ from core.scanner_installer import (
     get_client_ip_for_mfp,
     get_default_scan_folder,
 )
+from core.diagnostics import DiagnosticResult, run_installation_checks
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -194,6 +195,9 @@ class D410ConnectApp(ctk.CTk):
         self.install_logs: List[str] = []
         self.printer_result_text: str = ""
         self.scan_result_text: str = ""
+        self.diagnostic_results: List[DiagnosticResult] = []
+        self.printer_install_ok = False
+        self.scan_install_ok = False
         self.install_running: bool = False
 
         self._build_layout()
@@ -281,7 +285,7 @@ class D410ConnectApp(ctk.CTk):
         os_tag = "Windows" if platform.system().lower() == "windows" else "macOS"
         footer_lbl = ctk.CTkLabel(
             self.sidebar,
-            text=f"v1.0.8-test.1 ({os_tag})\nD410s / D420 Open Installer",
+            text=f"v1.0.8-test.2 ({os_tag})\nD410s / D420 Open Installer",
             font=ctk.CTkFont(family=self.font_family, size=11),
             text_color="#8B95A1",
             justify="left",
@@ -1246,6 +1250,10 @@ class D410ConnectApp(ctk.CTk):
         def worker() -> None:
             self.printer_result_text = ""
             self.scan_result_text = ""
+            self.diagnostic_results = []
+            self.printer_install_ok = False
+            self.scan_install_ok = False
+            scan_result = None
             try:
                 if mode in ("both", "printer"):
                     try:
@@ -1258,6 +1266,7 @@ class D410ConnectApp(ctk.CTk):
                             dry_run=dry_run,
                         )
                         self.printer_result_text = f"{res_p.title} — {res_p.detail}"
+                        self.printer_install_ok = res_p.success
                     except Exception as ep:
                         log_safe(f"프린터 설치 중 예외 발생: {ep}")
                         self.printer_result_text = f"프린터 설치 오류 — {ep}"
@@ -1275,9 +1284,28 @@ class D410ConnectApp(ctk.CTk):
                             dry_run=dry_run,
                         )
                         self.scan_result_text = f"{res_s.title} — {res_s.detail}"
+                        scan_result = res_s
+                        self.scan_install_ok = res_s.success
                     except Exception as es:
                         log_safe(f"스캔 설정 중 예외 발생: {es}")
                         self.scan_result_text = f"스캔 설정 오류 — {es}"
+                log_safe("설치 후 자동 점검을 시작합니다. 실제 인쇄나 복합기 스캔은 실행하지 않습니다.")
+                try:
+                    self.diagnostic_results = run_installation_checks(
+                        dev.ip, check_printer=mode in ("both", "printer"),
+                        printer_name=printer_name,
+                        check_scan=mode in ("both", "scan"),
+                        scan_protocol=scan_result.protocol if scan_result else "",
+                        scan_port=scan_result.port if scan_result else 0,
+                        scan_folder=scan_result.scan_folder if scan_result else "",
+                        client_ip=scan_result.client_ip if scan_result else "",
+                        address_book_registered=scan_result.address_book_registered if scan_result else None,
+                        dry_run=dry_run, log_cb=log_safe,
+                    )
+                except Exception as exc:
+                    item = DiagnosticResult("자동 점검", "warning", f"점검 중 오류: {exc}")
+                    self.diagnostic_results = [item]
+                    log_safe(item.display())
             finally:
                 self.install_running = False
                 self.after(600, lambda: self._show_step(5))
@@ -1288,9 +1316,11 @@ class D410ConnectApp(ctk.CTk):
     # STEP 5: 설치 완료
     # ─────────────────────────────────────────────────────────────────────────
     def _build_step5_complete(self) -> None:
+        complete_body = ctk.CTkScrollableFrame(self.content_container, fg_color="transparent")
+        complete_body.pack(fill="both", expand=True)
         title = ctk.CTkLabel(
-            self.content_container,
-            text="설치가 완료되었습니다!",
+            complete_body,
+            text="설치 및 자동 점검 결과",
             font=ctk.CTkFont(family=self.font_family, size=26, weight="bold"),
             text_color=COLOR_TEXT_DARK,
             anchor="w",
@@ -1298,8 +1328,8 @@ class D410ConnectApp(ctk.CTk):
         title.pack(fill="x", pady=(6, 8))
 
         sub = ctk.CTkLabel(
-            self.content_container,
-            text="요청하신 D410s / D420 프린터 및 스캔 구성이 정상적으로 처리되었습니다.",
+            complete_body,
+            text="아래 결과와 확인이 필요한 항목을 확인해 주세요.",
             font=ctk.CTkFont(family=self.font_family, size=14),
             text_color=COLOR_TEXT_SUB,
             anchor="w",
@@ -1307,7 +1337,7 @@ class D410ConnectApp(ctk.CTk):
         sub.pack(fill="x", pady=(0, 24))
 
         summary_card = ctk.CTkFrame(
-            self.content_container,
+            complete_body,
             fg_color=COLOR_CARD_SELECTED_BG,
             corner_radius=10,
             border_width=1,
@@ -1320,9 +1350,9 @@ class D410ConnectApp(ctk.CTk):
             row_p.pack(fill="x", padx=20, pady=(16, 8))
             ctk.CTkLabel(
                 row_p,
-                text="✓ 프린터 설치:",
+                text="✓ 프린터 설치:" if self.printer_install_ok else "! 프린터 설치:",
                 font=ctk.CTkFont(family=self.font_family, size=14, weight="bold"),
-                text_color=COLOR_SUCCESS,
+                text_color=COLOR_SUCCESS if self.printer_install_ok else COLOR_WARN,
                 width=120,
                 anchor="w",
             ).pack(side="left")
@@ -1341,9 +1371,9 @@ class D410ConnectApp(ctk.CTk):
             row_s.pack(fill="x", padx=20, pady=(8, 16))
             ctk.CTkLabel(
                 row_s,
-                text="✓ 스캔 설정:",
+                text="✓ 스캔 설정:" if self.scan_install_ok else "! 스캔 설정:",
                 font=ctk.CTkFont(family=self.font_family, size=14, weight="bold"),
-                text_color=COLOR_SUCCESS,
+                text_color=COLOR_SUCCESS if self.scan_install_ok else COLOR_WARN,
                 width=120,
                 anchor="w",
             ).pack(side="left")
@@ -1357,8 +1387,22 @@ class D410ConnectApp(ctk.CTk):
                 justify="left",
             ).pack(side="left", fill="x", expand=True)
 
+        if self.diagnostic_results:
+            ctk.CTkLabel(
+                complete_body, text="자동 점검 및 남은 확인 항목",
+                font=ctk.CTkFont(family=self.font_family, size=15, weight="bold"),
+                text_color=COLOR_TEXT_DARK, anchor="w",
+            ).pack(fill="x", pady=(18, 8))
+            for item in self.diagnostic_results:
+                ctk.CTkLabel(
+                    complete_body, text=item.display(),
+                    font=ctk.CTkFont(family=self.font_family, size=13),
+                    text_color=COLOR_WARN if item.status == "warning" else COLOR_TEXT_DARK,
+                    anchor="w", justify="left", wraplength=550,
+                ).pack(fill="x", pady=4)
+
         # Quick action buttons (Open Scan Folder / Open Printer Web UI)
-        btn_row = ctk.CTkFrame(self.content_container, fg_color="transparent")
+        btn_row = ctk.CTkFrame(complete_body, fg_color="transparent")
         btn_row.pack(fill="x", pady=20)
 
         ctk.CTkButton(

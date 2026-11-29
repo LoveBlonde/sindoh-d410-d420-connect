@@ -40,6 +40,10 @@ class ScanSetupResult:
     title: str
     detail: str
     scan_folder: str = ""
+    protocol: str = ""
+    port: int = 0
+    client_ip: str = ""
+    address_book_registered: bool = False
 
 
 def get_default_scan_folder() -> Path:
@@ -553,4 +557,8 @@ def configure_scanner_cross_platform(
         else f"내장 {proto_display} 스캔 수신 서버 가동 완료",
         detail=f"스캔 이름: [{scan_name}] | 수신 포트: {proto_display} {target_port} | 저장 폴더: {scan_dir}",
         scan_folder=str(scan_dir),
+        protocol=target_proto,
+        port=target_port,
+        client_ip=client_ip,
+        address_book_registered=ok,
     )
