@@ -28,10 +28,10 @@ from typing import Callable, List, Optional
 SINDOH_DEFAULT_DRV_API_WIN = "https://sindohconnect.sindoh.com/api/public/files/download/1OkhnJ7zwhcqAKZp3TUJL5PnkUZA1sKB"
 SINDOH_DEFAULT_DRV_API_MAC = "https://sindohconnect.sindoh.com/api/public/files/download/4g1wp37A6GtEWOAEbjFpY6LiVvTqQVpu"
 
-# Pre-validated 11,664-byte DEVMODE template (GZIP + Base64) for "SINDOH D470/D740/CM Series PCL":
+# 11,664-byte DEVMODE template (GZIP + Base64) for "SINDOH D470/D740/CM Series PCL":
 #   - Color=Auto/Color (dmColor=2), Duplex=OneSided (dmDuplex=1)
-#   - Other tab checkboxes ALL UNCHECKED (OFF):
-#       * MS-Excel에 의한 작업 분할 억제 [7770] = 0
+#   - Other tab DEVMODE values (Excel additionally requires HKCU ExcelJobCtrl):
+#       * Excel DEVMODE field [7770] = 0 (does not control the preference UI alone)
 #       * MS-PowerPoint용으로 오버레이 최적화 [7772] = 0
 #       * 가는 선 지원 [7776] = 0
 _SINDOH_KM_CLEAN_DEVMODE_GZ_B64 = (
@@ -46,6 +46,42 @@ def _build_clean_km_devmode_b64(printer_name: str) -> str:
     name_bytes = printer_name[:31].encode("utf-16le")
     raw[0:64] = name_bytes.ljust(64, b"\x00")
     return base64.b64encode(bytes(raw)).decode("ascii")
+
+
+def _build_km_excel_preference_script() -> str:
+    r"""Set the separate per-user Excel preference used by the bundled KM driver.
+
+    koawyjau's preference reader uses REG_DWORD ExcelJobCtrl under
+    HKCU\Software\KONICA MINOLTA\<driver name>\<printer name>, independently
+    of the DEVMODE field. Set both views for 32-bit and 64-bit applications.
+    Keep this limited to the driver whose storage layout has been inspected.
+    """
+    return r'''
+if ($chosenDriver -eq 'SINDOH D470/D740/CM Series PCL') {
+    try {
+        $excelPath = 'Software\KONICA MINOLTA\' + $chosenDriver + '\' + $printerName
+        foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64, [Microsoft.Win32.RegistryView]::Registry32)) {
+            $userHive = $null
+            $excelKey = $null
+            try {
+                $userHive = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, $view)
+                $excelKey = $userHive.CreateSubKey($excelPath)
+                $excelKey.SetValue('ExcelJobCtrl', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                if ($excelKey.GetValueKind('ExcelJobCtrl') -ne [Microsoft.Win32.RegistryValueKind]::DWord -or
+                    $excelKey.GetValue('ExcelJobCtrl') -ne 0) {
+                    throw "ExcelJobCtrl verification failed ($view)"
+                }
+            } finally {
+                if ($null -ne $excelKey) { $excelKey.Dispose() }
+                if ($null -ne $userHive) { $userHive.Dispose() }
+            }
+        }
+        Write-Output 'SUCCESS_EXCEL_JOB_CTRL=0'
+    } catch {
+        Write-Output ("WARNING_EXCEL_JOB_CTRL=" + $_.Exception.Message)
+    }
+}
+'''
 
 
 @dataclass
@@ -426,7 +462,7 @@ try {{
     Set-PrintConfiguration -PrinterName $printerName -Color $true -ErrorAction SilentlyContinue
 }} catch {{}}
 
-# Apply clean KM/Sindoh PCL DevMode (Color=Auto, Duplex=OneSided, Excel/PowerPoint/ThinLine checkboxes ALL OFF)
+# Apply KM/Sindoh PCL DEVMODE; Excel's separate UI preference is set below.
 if ($chosenDriver -eq 'SINDOH D470/D740/CM Series PCL') {{
     try {{
         $cleanB64 = '{clean_dm_b64}'
@@ -447,6 +483,8 @@ if ($chosenDriver -eq 'SINDOH D470/D740/CM Series PCL') {{
         Set-ItemProperty -LiteralPath $regPerUser -Name $printerName -Value $cleanBytes -ErrorAction SilentlyContinue
     }} catch {{}}
 }}
+
+{_build_km_excel_preference_script()}
 
 if (${'true' if set_default else 'false'}) {{
     try {{
@@ -479,6 +517,11 @@ Write-Output "SUCCESS_DRIVER=$chosenDriver"
                 pass
 
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        if "SUCCESS_EXCEL_JOB_CTRL=0" in out:
+            log("MS-Excel에 의한 작업 분할 억제: 해제 설정 저장 확인 (32/64비트)")
+        excel_warning = re.search(r"WARNING_EXCEL_JOB_CTRL=(.+)", out)
+        if excel_warning:
+            log(f"경고: Excel 작업 분할 억제 해제 설정 실패: {excel_warning.group(1).strip()}")
         m = re.search(r"SUCCESS_DRIVER=(.+)", out)
         if proc.returncode == 0 and m:
             drv_used = m.group(1).strip()
