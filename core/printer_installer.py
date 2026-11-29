@@ -8,6 +8,8 @@ Supports:
 
 from __future__ import annotations
 
+import base64
+import gzip
 import json
 import os
 import platform
@@ -25,6 +27,25 @@ from typing import Callable, List, Optional
 
 SINDOH_DEFAULT_DRV_API_WIN = "https://sindohconnect.sindoh.com/api/public/files/download/1OkhnJ7zwhcqAKZp3TUJL5PnkUZA1sKB"
 SINDOH_DEFAULT_DRV_API_MAC = "https://sindohconnect.sindoh.com/api/public/files/download/4g1wp37A6GtEWOAEbjFpY6LiVvTqQVpu"
+
+# Pre-validated 11,664-byte DEVMODE template (GZIP + Base64) for "SINDOH D470/D740/CM Series PCL":
+#   - Color=Auto/Color (dmColor=2), Duplex=OneSided (dmDuplex=1)
+#   - Other tab checkboxes ALL UNCHECKED (OFF):
+#       * MS-Excel에 의한 작업 분할 억제 [7770] = 0
+#       * MS-PowerPoint용으로 오버레이 최적화 [7772] = 0
+#       * 가는 선 지원 [7776] = 0
+_SINDOH_KM_CLEAN_DEVMODE_GZ_B64 = (
+    "H4sIAAAAAAAEAO2a24rTQBjH/zNp6daCIggeQCiIIFh1d+0LlCoqdpfiVjZ3JZqgkR6WdFfdCw+PIHi3TyDC7pU3guBLeOkDuL5EnZkcbE3SA+3GlH6/9kuamf/MfJlMpjPJPEUXLWEOijBRxjpWxa9dWOiJ7XhYBuwnvpTOfAdnyOOgUF4xwZCDzrnY61wTqorIef4wYVzuWbzmUwnYqtd0X/Lj49vSh5Ib/rh+p3nv7magrVdrem1smXmUVw4K1+F+1IEIrxWBwxuAxVSA2vhhTNRsbqSXw0UwKRX2oNNwjP21EcKQeD1WzMPi27FiLSyOv4CZsLhWbcSIf2kh8YbR2TNakTljQDwRKREHiTBlghMjLX6kHaonYnKotcwTRhVKEEuPHDXJ4ZY7ehJ2eky3EDEsG5VCxmlicOkmywRl/s3LxBs5rmXKlCv9d8CxHBarDfVUiwbDffRjYpi3HzS3DQ4cMWhJ+ToNzGvF3lmw4fMJnYgfPByudNkgxyBnzKeZV+DAhoHIOd5E9KMv3YzIC8pVZZjexi2JDdXBqckzDPdDjEPnOq9rF+STEi9P9c0EeqYm59SfnDheo//fbhAEkR5UL9zkYBXHjn4O6VHt7jm25RQ3rVeR8Q27bfVkbPFRt210QvFb++0n3REFbNudZ6aw3nT+E8RCkC2cP3cpOmrCWy82nm49ghiBnN0diz+6K2LeYYuDl2Li8zmJGS3DQ4bseN1SQHMPIllS1eLUqoj3M/c6Fl5jx1u1Ygm7qUKsIH6KJzYEMTN+e+MJlOWvP/LXFsnnldJ+5+QqpMvI4RauovOPK/kEPCOI+WDCfyu3aNB9JtneaK6txi9bRPkof5ScN+koOS3sHn77Okv6ce9RW3iB57MUsKRcNM5ek/s/95nOkZAtAAA="
+)
+
+
+def _build_clean_km_devmode_b64(printer_name: str) -> str:
+    """Decompress the clean KM PCL DEVMODE template and patch dmDeviceName (bytes 0..64) with `printer_name`."""
+    raw = bytearray(gzip.decompress(base64.b64decode(_SINDOH_KM_CLEAN_DEVMODE_GZ_B64)))
+    # CCHDEVICENAME = 32 UTF-16LE code units (64 bytes, null-terminated)
+    name_bytes = printer_name[:31].encode("utf-16le")
+    raw[0:64] = name_bytes.ljust(64, b"\x00")
+    return base64.b64encode(bytes(raw)).decode("ascii")
 
 
 @dataclass
@@ -344,6 +365,7 @@ def install_printer_windows(
             )
 
         # Step 2: Run PowerShell script to register driver, TCP/IP port, and printer queue
+        clean_dm_b64 = _build_clean_km_devmode_b64(printer_name)
         candidates_ps = ",".join(f"'{c.replace(chr(39), '')}'" for c in candidate_driver_names)
         ps_script = f"""
 $ErrorActionPreference = 'Continue'
@@ -403,6 +425,27 @@ try {{
 try {{
     Set-PrintConfiguration -PrinterName $printerName -Color $true -ErrorAction SilentlyContinue
 }} catch {{}}
+
+# Apply clean KM/Sindoh PCL DevMode (Color=Auto, Duplex=OneSided, Excel/PowerPoint/ThinLine checkboxes ALL OFF)
+if ($chosenDriver -eq 'SINDOH D470/D740/CM Series PCL') {{
+    try {{
+        $cleanBytes = [Convert]::FromBase64String('{clean_dm_b64}')
+        $cfg = Get-PrintConfiguration -PrinterName $printerName -ErrorAction SilentlyContinue
+        if ($cfg -and $cfg.PrintTicketXML -match '(<psf:ParameterInit name="[^"]*:PageDevmodeSnapshot"><psf:Value[^>]*>)([^<]+)(</psf:Value>)') {{
+            $newXml = $cfg.PrintTicketXML.Replace($Matches[2], '{clean_dm_b64}')
+            Set-PrintConfiguration -PrinterName $printerName -PrintTicketXML $newXml -ErrorAction SilentlyContinue
+        }}
+        $regPrinter = "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Printers\\$printerName"
+        if (Test-Path -LiteralPath $regPrinter) {{
+            Set-ItemProperty -LiteralPath $regPrinter -Name 'Default DevMode' -Value $cleanBytes -ErrorAction SilentlyContinue
+        }}
+        $regPerUser = 'HKCU:\\Printers\\DevModePerUser'
+        if (-not (Test-Path -LiteralPath $regPerUser)) {{
+            New-Item -Path $regPerUser -Force -ErrorAction SilentlyContinue | Out-Null
+        }}
+        Set-ItemProperty -LiteralPath $regPerUser -Name $printerName -Value $cleanBytes -ErrorAction SilentlyContinue
+    }} catch {{}}
+}}
 
 if (${'true' if set_default else 'false'}) {{
     try {{
