@@ -285,7 +285,7 @@ class D410ConnectApp(ctk.CTk):
         os_tag = "Windows" if platform.system().lower() == "windows" else "macOS"
         footer_lbl = ctk.CTkLabel(
             self.sidebar,
-            text=f"v1.0.8 ({os_tag})\nD410s / D420 Open Installer",
+            text=f"v1.0.9 ({os_tag})\nD410s / D420 Open Installer",
             font=ctk.CTkFont(family=self.font_family, size=11),
             text_color="#8B95A1",
             justify="left",
