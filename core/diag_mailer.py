@@ -34,7 +34,7 @@ from core.snmp_discovery import (
 # One-way Google Apps Script webhook URL (delivers diagnostic text to developer's Gmail without embedding any password)
 DIAG_WEBHOOK_URL = (
     "https://script.google.com/macros/s/"
-    "AKfycbxQVdrAzMnvoPpbE3mezNnRJ71kGOBba0WbcDis4VZ7VAwSoJP2Do1sZ2OHkBBjIkZ34Q/exec"
+    "AKfycbwuXvjbqj_fsaV0Y5wcTk8Wb_Q3YQHmaacd8EwZiPHZgcyTwwPIrG8bZviEDS3xZmfvyg/exec"
 )
 
 
@@ -250,8 +250,13 @@ def save_and_send_diagnostic_report(
         )
         with urllib.request.urlopen(req, timeout=15.0) as resp:
             resp_body = resp.read().decode("utf-8", errors="ignore")
-            if resp.status == 200 and ('"ok":true' in resp_body.replace(" ", "") or "ok" in resp_body.lower()):
-                return True, f"진단 로그가 개발자 Gmail로 전송되었습니다!\n(바탕화면 저장: {out_path.name})", out_path
-            return False, f"서버 응답 확인 필요({resp.status}): 바탕화면({out_path.name})에 저장됨", out_path
+            try:
+                parsed = json.loads(resp_body)
+                if resp.status == 200 and parsed.get("ok") is True:
+                    return True, f"진단 로그가 개발자 Gmail로 전송되었습니다!\n(바탕화면 저장: {out_path.name})", out_path
+                err_msg = parsed.get("error") or resp_body[:160]
+                return False, f"메일 전송 실패: {err_msg}\n바탕화면({out_path.name})에 파일로 저장되었습니다.", out_path
+            except Exception:
+                return False, f"서버 응답 확인 필요({resp.status}): 바탕화면({out_path.name})에 저장됨", out_path
     except Exception as e:
         return False, f"메일 전송 실패({e})\n바탕화면({out_path.name})에 파일로 저장되었습니다.", out_path
