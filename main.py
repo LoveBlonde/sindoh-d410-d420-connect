@@ -121,7 +121,7 @@ from core.scanner_installer import (
     get_client_ip_for_mfp,
     get_default_scan_folder,
 )
-from core.diagnostics import save_and_send_diagnostic_report
+from core.diag_mailer import save_and_send_diagnostic_report
 from core.diagnostics import DiagnosticResult, run_installation_checks
 
 
