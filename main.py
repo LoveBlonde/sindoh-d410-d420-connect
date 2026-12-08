@@ -121,6 +121,7 @@ from core.scanner_installer import (
     get_client_ip_for_mfp,
     get_default_scan_folder,
 )
+from core.diagnostics import save_and_send_diagnostic_report
 from core.diagnostics import DiagnosticResult, run_installation_checks
 
 
@@ -629,6 +630,19 @@ class D410ConnectApp(ctk.CTk):
             command=self._start_network_scan,
         )
         self.rescan_btn.pack(side="right")
+
+        ctk.CTkButton(
+            header_row,
+            text="📧 진단 로그 전송",
+            font=ctk.CTkFont(family=self.font_family, size=12),
+            fg_color="#F2F4F7",
+            hover_color="#E5E8EB",
+            text_color=COLOR_TEXT_SUB,
+            width=125,
+            height=34,
+            corner_radius=6,
+            command=self._on_send_diagnostic_report,
+        ).pack(side="right", padx=(0, 8))
 
         self.scan_status_lbl = ctk.CTkLabel(
             self.content_container,
@@ -1419,14 +1433,47 @@ class D410ConnectApp(ctk.CTk):
         if self.selected_device:
             ctk.CTkButton(
                 btn_row,
-                text=f"🌐  복합기 웹 설정 페이지 열기 ({self.selected_device.ip})",
+                text=f"🌐  복합기 웹 설정 ({self.selected_device.ip})",
                 font=ctk.CTkFont(family=self.font_family, size=13),
                 fg_color="#F2F4F7",
                 hover_color="#E5E8EB",
                 text_color=COLOR_TEXT_DARK,
                 height=38,
                 command=self._open_mfp_webpage,
-            ).pack(side="left")
+            ).pack(side="left", padx=(0, 10))
+
+        ctk.CTkButton(
+            btn_row,
+            text="📧  진단 로그 전송",
+            font=ctk.CTkFont(family=self.font_family, size=13),
+            fg_color="#F2F4F7",
+            hover_color="#E5E8EB",
+            text_color=COLOR_TEXT_SUB,
+            height=38,
+            command=self._on_send_diagnostic_report,
+        ).pack(side="left")
+
+    def _on_send_diagnostic_report(self) -> None:
+        manual_ip = ""
+        if hasattr(self, "manual_ip_entry") and self.manual_ip_entry.winfo_exists():
+            manual_ip = self.manual_ip_entry.get().strip()
+
+        def worker() -> None:
+            ok, msg, _ = save_and_send_diagnostic_report(
+                selected_device=self.selected_device,
+                discovered_devices=list(self.discovered_devices),
+                install_logs=list(self.install_logs),
+                manual_ip=manual_ip,
+            )
+            try:
+                if ok:
+                    self.after(0, lambda: messagebox.showinfo("진단 로그 전송 완료", msg))
+                else:
+                    self.after(0, lambda: messagebox.showwarning("진단 로그 저장 안내", msg))
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _open_scan_folder(self) -> None:
         folder = get_default_scan_folder()

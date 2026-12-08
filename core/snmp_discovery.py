@@ -84,8 +84,13 @@ def _encode_tlv(tag: int, value: bytes) -> bytes:
     return bytes([tag]) + _encode_length(len(value)) + value
 
 
-def build_snmp_get_packet(oids: List[str], community: str = "public", request_id: int = 1001) -> bytes:
-    """Build a standard ASN.1 BER SNMPv2c GetRequest packet for multiple OIDs."""
+def build_snmp_get_packet(
+    oids: List[str],
+    community: str = "public",
+    request_id: int = 1001,
+    version: int = 1,
+) -> bytes:
+    """Build a standard ASN.1 BER SNMPv1 (version=0) or SNMPv2c (version=1) GetRequest packet for multiple OIDs."""
     varbinds = bytearray()
     for oid in oids:
         oid_bytes = _encode_oid(oid)
@@ -100,9 +105,9 @@ def build_snmp_get_packet(oids: List[str], community: str = "public", request_id
 
     # GetRequest PDU tag = 0xA0
     pdu = _encode_tlv(0xA0, req_id_bytes + error_status + error_index + varbind_list)
-    version = b"\x02\x01\x01"  # SNMPv2c (1)
+    ver_bytes = bytes([0x02, 0x01, version & 0xFF])  # 0 = SNMPv1, 1 = SNMPv2c
     comm_bytes = _encode_tlv(0x04, community.encode("ascii"))
-    return _encode_tlv(0x30, version + comm_bytes + pdu)
+    return _encode_tlv(0x30, ver_bytes + comm_bytes + pdu)
 
 
 def _read_ber_length(data: bytes, offset: int) -> tuple[int, int]:
@@ -215,14 +220,26 @@ def get_local_ipv4_addresses() -> List[str]:
 def _normalize_model_name(raw_text: str) -> tuple[str, bool]:
     """
     Parse SNMP description or HTTP XML product name into a clean model string
-    and check whether it is a Sindoh D3xx / D4xx / D7xx / N6xx / CMxxxx or Konica Minolta equivalent.
+    and check whether it is a Sindoh D3xx / D4xx / D7xx / N6xx / CMxxxx or Konica Minolta bizhub C-series MFP.
     """
     cleaned_raw = raw_text.replace("\ufeff", "").replace("_", " ").strip()
     upper = cleaned_raw.upper()
 
-    # Match any Sindoh D3xx / D4xx / D7xx / N6xx / CMxxxx / Konica Minolta Cxxx model code
+    # 1. Konica Minolta bizhub C-series (e.g. bizhub C225dn, bizhub C230, bizhub C224e, C284e, C368, etc.)
+    km_match = re.search(r"\b(C[23456][0-9]{2}(?:DN|E|I|N)?)\b", upper)
+    if km_match and ("BIZHUB" in upper or "KONICA" in upper or "MINOLTA" in upper or "SINDOH" not in upper):
+        code = km_match.group(1)
+        if code.endswith("DN"):
+            code = code[:-2] + "dn"
+        elif code.endswith("E"):
+            code = code[:-1] + "e"
+        elif code.endswith("I"):
+            code = code[:-1] + "i"
+        return f"KONICA MINOLTA bizhub {code}", True
+
+    # 2. Sindoh D3xx / D4xx / D7xx / N6xx / CMxxxx model codes
     match = re.search(
-        r"(D3[0-9]{2}[A-Z]?|D4[0-9]{2}[A-Z]?|D7[0-9]{2}[A-Z]?|N[4567][0-9]{2}[A-Z]?|CM[23456][0-9]{3}|C[23456][0-9]{2}[A-Z]?)",
+        r"(D3[0-9]{2}[A-Z]?|D4[0-9]{2}[A-Z]?|D7[0-9]{2}[A-Z]?|N[4567][0-9]{2}[A-Z]?|CM[23456][0-9]{3})",
         upper,
     )
     if match:
@@ -231,12 +248,12 @@ def _normalize_model_name(raw_text: str) -> tuple[str, bool]:
             code = code[:-1] + "s"
         return f"SINDOH {code} Series", True
 
-    if any(k in upper for k in ("22C-6E", "28C-6E", "22C-7", "28C-7", "36C-7")):
-        return "SINDOH D410/D450 Series", True
+    if any(k in upper for k in ("22C-6E", "28C-6E", "22C-7", "28C-7", "36C-7", "25C-6", "28C-6", "36C-6")):
+        return "SINDOH D410/D420/D450 Series", True
 
-    if "SINDOH" in upper or "KONICA" in upper or "MINOLTA" in upper:
+    if "BIZHUB" in upper or "KONICA" in upper or "MINOLTA" in upper or "SINDOH" in upper:
         cleaned = re.sub(r"\s+", " ", cleaned_raw).strip()
-        is_target = any(k in upper for k in ("D3", "D4", "D7", "N6", "224", "284", "227", "287", "CM"))
+        is_target = any(k in upper for k in ("BIZHUB", "D3", "D4", "D7", "N6", "224", "225", "230", "284", "227", "287", "CM"))
         return cleaned[:45], is_target
 
     return cleaned_raw[:45] or "Network MFP", False
@@ -337,7 +354,7 @@ def probe_single_ip(ip: str, timeout: float = 0.28) -> Optional[DiscoveredDevice
         # Filter to printers / MFPs
         if any(
             k in combined.upper()
-            for k in ("SINDOH", "D3", "D4", "D7", "22C-", "28C-", "KONICA", "MINOLTA", "PRINTER", "MFP", "SERIES", "PCL", "LEXMARK")
+            for k in ("SINDOH", "BIZHUB", "D3", "D4", "D7", "C224", "C225", "C230", "22C-", "28C-", "KONICA", "MINOLTA", "PRINTER", "MFP", "SERIES", "PCL", "LEXMARK")
         ) or OID_HR_DEVICE_DESCR in snmp_data or OID_PRT_GENERAL_PRINTER_NAME in snmp_data:
             model_name, is_target = _normalize_model_name(f"{raw_model} {sys_descr}")
             if not is_target and raw_model:

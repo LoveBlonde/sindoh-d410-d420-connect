@@ -307,8 +307,8 @@ def _find_installed_windows_driver() -> Optional[str]:
         ps_check = (
             "Get-PrinterDriver -ErrorAction SilentlyContinue | "
             "Where-Object { "
-            "  ($_.Name -match 'SINDOH|KONICA MINOLTA') -and "
-            "  ($_.Name -match 'D3[0-9]{2}|D4[0-9]{2}|D7[0-9]{2}|CM Series|Universal|C224|C284|C364') -and "
+            "  ($_.Name -match 'SINDOH|KONICA MINOLTA|bizhub') -and "
+            "  ($_.Name -match 'D3[0-9]{2}|D4[0-9]{2}|D7[0-9]{2}|CM Series|Universal|C224|C225|C230|C284|C364|C258|C308|C368|bizhub C') -and "
             "  ($_.Name -notmatch 'N[456789][0-9]{2}|MF Series|M[456][0-9]{2}|Mono') "
             "} | Select-Object -First 1 -ExpandProperty Name"
         )
