@@ -844,16 +844,19 @@ def save_scan_profile(
     port: int = DEFAULT_WEBDAV_PORT,
     admin_password: str = "",
     protocol: str = "WEBDAV",
+    client_ip: str = "",
 ) -> None:
     """Persist scan registration profile so the background daemon can auto-update the MFP if this PC's DHCP IP changes."""
     try:
         profile_path = _get_appdata_dir() / "scan_profile.json"
+        resolved_ip = (client_ip or _get_local_ip_towards(mfp_ip.strip())).strip()
         data = {
             "mfp_ip": mfp_ip.strip(),
             "scan_name": scan_name.strip(),
             "port": int(port),
             "protocol": protocol.upper(),
             "admin_password": admin_password,
+            "last_registered_ip": resolved_ip,
         }
         profile_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
@@ -889,16 +892,36 @@ def _search_key_for_name(scan_name: str) -> str:
     return "Other"
 
 
+def _append_agent_log(msg: str) -> None:
+    """Write lightweight diagnostic lines to `%LOCALAPPDATA%/SindohD410Connect/agent.log` (capped at ~64KB)."""
+    try:
+        log_path = _get_appdata_dir() / "agent.log"
+        if log_path.exists() and log_path.stat().st_size > 65536:
+            tail = log_path.read_text(encoding="utf-8", errors="ignore")[-16384:]
+            log_path.write_text(tail, encoding="utf-8")
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] {msg}\n")
+    except Exception:
+        pass
+
+
 def _sync_mfp_ip_once(last_checked_ip: str) -> str:
     """
-    If this PC's local IPv4 address changed (e.g. after reboot or DHCP renewal),
+    If this PC's local IPv4 address actually changed (e.g. after reboot or DHCP renewal),
     verify `/wcd/abbr.xml` on the D410/D420 MFP and automatically update `<Address>` to the new IP.
-    Supports both WebDAV (`PSL_C_A_DAV_PTR`) and FTP (`PSL_C_A_FTP_PTR`).
+    IMPORTANT:
+      - If our IP has NOT changed from `last_checked_ip` (or `last_registered_ip` in scan_profile.json),
+        do NOT open any WCD session on the MFP (avoids polling/locking the MFP panel!).
+      - Always send `PSL_LP0_OUT` logout in `finally:` so WCD sessions are never left locked.
     """
     profile_path = _get_appdata_dir() / "scan_profile.json"
     if not profile_path.exists():
         return last_checked_ip
 
+    opener = None
+    base_url = ""
+    session_opened = False
     try:
         profile = json.loads(profile_path.read_text(encoding="utf-8"))
         mfp_ip = str(profile.get("mfp_ip") or "").strip()
@@ -907,6 +930,7 @@ def _sync_mfp_ip_once(last_checked_ip: str) -> str:
         is_webdav = "DAV" in protocol
         port = int(profile.get("port") or (DEFAULT_WEBDAV_PORT if is_webdav else DEFAULT_FTP_PORT))
         admin_password = str(profile.get("admin_password") or "")
+        saved_ip = str(profile.get("last_registered_ip") or "").strip()
         if not mfp_ip or not scan_name:
             return last_checked_ip
 
@@ -914,11 +938,21 @@ def _sync_mfp_ip_once(last_checked_ip: str) -> str:
         if not current_ip or current_ip.startswith("127."):
             return last_checked_ip
 
+        # Fast-path: if IP did not change since last check or initial install, never touch the MFP!
+        if current_ip == last_checked_ip:
+            return current_ip
+        if not last_checked_ip and saved_ip == current_ip:
+            _append_agent_log(f"IP unchanged ({current_ip}); skipping WCD sync.")
+            return current_ip
+
+        _append_agent_log(f"PC IP changed ({saved_ip or last_checked_ip} -> {current_ip}); syncing MFP {mfp_ip}...")
+
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         cj = http.cookiejar.CookieJar()
         opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
             urllib.request.HTTPCookieProcessor(cj),
             urllib.request.HTTPSHandler(context=ctx),
         )
@@ -926,6 +960,7 @@ def _sync_mfp_ip_once(last_checked_ip: str) -> str:
 
         base_url = f"http://{mfp_ip}"
         opener.open(f"{base_url}/wcd/index.html", timeout=3.0).read()
+        session_opened = True
         try:
             opener.open(f"{base_url}/wcd/system_device.xml", timeout=3.0).read()
         except Exception:
@@ -949,7 +984,7 @@ def _sync_mfp_ip_once(last_checked_ip: str) -> str:
             block = m.group(1)
             nm = re.search(r"<Name>([^<]+)</Name>", block)
             no = re.search(r"<AbbrNo>(\d+)</AbbrNo>", block)
-            addr = re.search(r"<(?:Address|Host)>([^<]+)</(?:Address|Host)>", block)
+            addr = re.search(r"<(?:Address|Host|HostName|HostAddress)>([^<]+)</(?:Address|Host|HostName|HostAddress)>", block)
             pno = re.search(r"<PortNo>(\d+)</PortNo>", block)
             smode = re.search(r"<SendMode>([^<]+)</SendMode>", block)
             if nm and no and nm.group(1).strip().lower() == scan_name.lower():
@@ -964,8 +999,9 @@ def _sync_mfp_ip_once(last_checked_ip: str) -> str:
                 ):
                     already_up_to_date = True
 
-        # If exactly 1 entry exists and its IP/port/mode already match, nothing to do!
+        # If exactly 1 entry exists and its IP/port/mode already match, persist & return
         if already_up_to_date and len(matching_nos) == 1:
+            save_scan_profile(mfp_ip, scan_name, port, admin_password, protocol, client_ip=current_ip)
             return current_ip
 
         # IP changed, duplicate entries exist, or entry missing -> delete all matching entries and re-register cleanly once
@@ -988,8 +1024,12 @@ def _sync_mfp_ip_once(last_checked_ip: str) -> str:
             {"func": "PSL_C_ABR_NEW", "H_NEW": "new", "S_SMO": send_mode_str, "H_AKI": "Public", "H_FAV": ""}
         ).encode("utf-8")
         opener.open(f"{base_url}/wcd/scan.cgi", data=new_payload, timeout=4.0).read()
+        token = ""
         try:
-            opener.open(f"{base_url}/wcd/abbr_edit.xml", timeout=3.5).read()
+            edit_xml = opener.open(f"{base_url}/wcd/abbr_edit.xml", timeout=3.5).read().decode("utf-8", errors="ignore")
+            tm = re.search(r"<Token>([^<]+)</Token>", edit_xml)
+            if tm:
+                token = tm.group(1).strip()
         except Exception:
             pass
 
@@ -1042,10 +1082,22 @@ def _sync_mfp_ip_once(last_checked_ip: str) -> str:
                 "T_POR": str(port),
                 "R_REF": "Level",
             }
+        if token:
+            form_fields["h_token"] = token
         opener.open(f"{base_url}/wcd/scan.cgi", data=urllib.parse.urlencode(form_fields).encode("utf-8"), timeout=5.0).read()
+        save_scan_profile(mfp_ip, scan_name, port, admin_password, protocol, client_ip=current_ip)
+        _append_agent_log(f"MFP address book synced to new IP {current_ip}:{port}")
         return current_ip
-    except Exception:
+    except Exception as e:
+        _append_agent_log(f"IP sync warning: {e}")
         return last_checked_ip
+    finally:
+        if session_opened and opener and base_url:
+            try:
+                logout_payload = urllib.parse.urlencode({"func": "PSL_LP0_OUT"}).encode("utf-8")
+                opener.open(f"{base_url}/wcd/ulogin.cgi", data=logout_payload, timeout=2.0).read()
+            except Exception:
+                pass
 
 
 def start_auto_ip_sync_daemon() -> None:
@@ -1156,13 +1208,32 @@ def ensure_background_ftp_agent(
     target_dir.mkdir(parents=True, exist_ok=True)
     sys_name = platform.system().lower()
 
-    # 1. Open Windows Firewall rules for WebDAV & FTP ports (Profile Any + RemoteAddress LocalSubnet for security)
+    # 1. Always stop any previous daemon instances so old Downloads folders are unlocked and new target_dir applies
+    _stop_existing_ftp_agent_on_port(port, webdav_port)
+    for _ in range(10):
+        if not is_port_listening_locally(webdav_port) and not is_port_listening_locally(port):
+            break
+        time.sleep(0.1)
+
+    # 2. Stage daemon into AppData (or use Program Files SindohScanAgent.exe directly)
+    py_exe, staged_script, daemon_cwd = _stage_daemon_to_appdata()
+
+    # 3. Open Windows Firewall rules for WebDAV & FTP ports + program-level Allow for SindohScanAgent.exe
+    #    (removes any auto-generated Windows Defender Block rules for SindohScanAgent.exe!)
     if sys_name == "windows":
         try:
+            safe_exe = py_exe.replace("'", "''")
             ps_fw = f"""
 Remove-NetFirewallRule -DisplayName 'Sindoh D410/D420 Scan Receiver (FTP)' -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName 'Sindoh D410/D420 Scan Receiver (WebDAV/FTP)' -ErrorAction SilentlyContinue
-New-NetFirewallRule -DisplayName 'Sindoh D410/D420 Scan Receiver (WebDAV/FTP)' -Direction Inbound -Protocol TCP -LocalPort {webdav_port},{port},{PASV_PORT_MIN}-{PASV_PORT_MAX} -Profile Any -RemoteAddress LocalSubnet -Action Allow -ErrorAction SilentlyContinue | Out-Null
+Remove-NetFirewallRule -DisplayName 'Sindoh D410/D420 Scan Receiver (Agent)' -ErrorAction SilentlyContinue
+Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue |
+    Where-Object {{ $_.Program -like '*SindohScanAgent*' }} |
+    Get-NetFirewallRule -ErrorAction SilentlyContinue |
+    Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' }} |
+    Remove-NetFirewallRule -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'Sindoh D410/D420 Scan Receiver (WebDAV/FTP)' -Direction Inbound -Protocol TCP -LocalPort {webdav_port},{port},{PASV_PORT_MIN}-{PASV_PORT_MAX} -Profile Any -RemoteAddress LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 -Action Allow -ErrorAction SilentlyContinue | Out-Null
+New-NetFirewallRule -DisplayName 'Sindoh D410/D420 Scan Receiver (Agent)' -Direction Inbound -Program '{safe_exe}' -Protocol TCP -Profile Any -RemoteAddress LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 -Action Allow -ErrorAction SilentlyContinue | Out-Null
 """
             subprocess.run(
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_fw],
@@ -1171,16 +1242,6 @@ New-NetFirewallRule -DisplayName 'Sindoh D410/D420 Scan Receiver (WebDAV/FTP)' -
             )
         except Exception:
             pass
-
-    # 2. Always stop any previous daemon instances so old Downloads folders are unlocked and new target_dir applies
-    _stop_existing_ftp_agent_on_port(port, webdav_port)
-    for _ in range(10):
-        if not is_port_listening_locally(webdav_port) and not is_port_listening_locally(port):
-            break
-        time.sleep(0.1)
-
-    # 3. Stage daemon into AppData & spawn detached background process with cwd=AppData
-    py_exe, staged_script, daemon_cwd = _stage_daemon_to_appdata()
     if staged_script is None:
         cmd = [py_exe, "--daemon", "--webdav-port", str(webdav_port), "--port", str(port), "--dir", str(target_dir)]
         reg_cmd_str = f'"{py_exe}" --daemon --webdav-port {webdav_port} --port {port} --dir "{target_dir}"'
@@ -1317,12 +1378,14 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     scan_root = Path(args.dir)
-    dav_server = BuiltinScanWebDavServer(root_dir=scan_root, port=args.webdav_port)
-    ok_dav, _ = dav_server.start()
+    _append_agent_log(f"Agent starting: dir={scan_root}, webdav={args.webdav_port}, ftp={args.port}")
+    dav_server = BuiltinScanWebDavServer(root_dir=scan_root, port=args.webdav_port, log_cb=_append_agent_log)
+    ok_dav, bound_dav = dav_server.start()
 
-    ftp_server = BuiltinScanFtpServer(root_dir=scan_root, port=args.port)
-    ok_ftp, _ = ftp_server.start()
+    ftp_server = BuiltinScanFtpServer(root_dir=scan_root, port=args.port, log_cb=_append_agent_log)
+    ok_ftp, bound_ftp = ftp_server.start()
 
+    _append_agent_log(f"Agent listening: webdav={ok_dav}({bound_dav}), ftp={ok_ftp}({bound_ftp})")
     if ok_dav or ok_ftp:
         start_auto_ip_sync_daemon()
         while True:

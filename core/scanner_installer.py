@@ -750,6 +750,7 @@ def configure_scanner_cross_platform(
             port=target_port,
             admin_password=mfp_admin_password,
             protocol=target_proto,
+            client_ip=client_ip,
         )
 
     proto_display = target_proto if target_proto in ("WebDAV", "WEBDAV", "FTP", "SMB") else "WebDAV"

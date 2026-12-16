@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 from typing import List, Optional
 
-from core.ftp_scan_server import _get_desktop_dir
+from core.ftp_scan_server import _get_appdata_dir, _get_desktop_dir
 from core.snmp_discovery import (
     DiscoveredDevice,
     OID_HR_DEVICE_DESCR,
@@ -140,6 +140,47 @@ def _get_installed_printers_summary() -> str:
         return f"(조회 실패: {e})"
 
 
+def _get_scan_agent_status() -> str:
+    parts: List[str] = []
+    if platform.system().lower() == "windows":
+        try:
+            ps = (
+                "Write-Output '[Processes]'; "
+                "Get-Process -Name 'SindohScanAgent','D410-D420-Connect' -ErrorAction SilentlyContinue | Select-Object Name,Id,Path | Format-Table -AutoSize | Out-String; "
+                "Write-Output '[Ports 50080/2121]'; "
+                "Get-NetTCPConnection -LocalPort 50080,2121 -State Listen -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize | Out-String; "
+                "Write-Output '[HKCU Run]'; "
+                "(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -ErrorAction SilentlyContinue).SindohD410ScanReceiver; "
+                "Write-Output '[Firewall]'; "
+                "Get-NetFirewallRule -DisplayName 'Sindoh D410/D420 Scan Receiver*' -ErrorAction SilentlyContinue | Select-Object DisplayName,Enabled,Action,Profile | Format-Table -AutoSize | Out-String"
+            )
+            p = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            parts.append((p.stdout or "").strip()[:2500])
+        except Exception as e:
+            parts.append(f"(에이전트 상태 조회 실패: {e})")
+
+    try:
+        app_dir = _get_appdata_dir()
+        prof = app_dir / "scan_profile.json"
+        if prof.exists():
+            data = json.loads(prof.read_text(encoding="utf-8"))
+            if "admin_password" in data and data["admin_password"]:
+                data["admin_password"] = "***"
+            parts.append("[scan_profile.json]\n" + json.dumps(data, ensure_ascii=False, indent=2))
+        alog = app_dir / "agent.log"
+        if alog.exists():
+            parts.append("[agent.log tail]\n" + alog.read_text(encoding="utf-8", errors="ignore")[-2000:])
+    except Exception:
+        pass
+    return "\n".join(parts) if parts else "(정보 없음)"
+
+
 def collect_diagnostic_report(
     selected_device: Optional[DiscoveredDevice] = None,
     discovered_devices: Optional[List[DiscoveredDevice]] = None,
@@ -199,6 +240,10 @@ def collect_diagnostic_report(
     lines.append("")
     lines.append("--- 5. Installed Printers & Drivers ---")
     lines.append(_get_installed_printers_summary())
+
+    lines.append("")
+    lines.append("--- 6. Scan Agent, Ports, Firewall & Startup ---")
+    lines.append(_get_scan_agent_status())
 
     report_text = "\n".join(lines)
     return model_label, target_ip, report_text

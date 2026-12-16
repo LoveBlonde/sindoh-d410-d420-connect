@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 13, 0),
-    prodvers=(1, 0, 13, 0),
+    filevers=(1, 0, 14, 0),
+    prodvers=(1, 0, 14, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
           [
             StringStruct(u'CompanyName', u'LoveBlonde'),
             StringStruct(u'FileDescription', u'Sindoh D410/D420 Background Scan Receiver Agent'),
-            StringStruct(u'FileVersion', u'1.0.13.0'),
+            StringStruct(u'FileVersion', u'1.0.14.0'),
             StringStruct(u'InternalName', u'SindohScanAgent'),
             StringStruct(u'LegalCopyright', u'Copyright (c) LoveBlonde'),
             StringStruct(u'OriginalFilename', u'SindohScanAgent.exe'),
             StringStruct(u'ProductName', u'D410-D420-Connect'),
-            StringStruct(u'ProductVersion', u'1.0.13.0')
+            StringStruct(u'ProductVersion', u'1.0.14.0')
           ]
         )
       ]
