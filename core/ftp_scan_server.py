@@ -802,7 +802,7 @@ Get-NetTCPConnection -LocalPort {port},{webdav_port} -State Listen -ErrorAction 
     Select-Object -ExpandProperty OwningProcess -Unique |
     Where-Object {{ $_ -gt 4 -and $_ -ne $curPid }} |
     ForEach-Object {{ Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }}
-Get-Process -Name 'D410-D420-Connect' -ErrorAction SilentlyContinue |
+Get-Process -Name 'D410-D420-Connect','SindohScanAgent' -ErrorAction SilentlyContinue |
     Where-Object {{ $_.Id -ne $curPid }} |
     ForEach-Object {{ Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }}
 """
@@ -1083,27 +1083,34 @@ def _stage_daemon_to_appdata() -> tuple[str, Optional[Path], Path]:
     if is_frozen and sys_name == "windows":
         src_exe = Path(sys.executable).resolve()
         src_app_dir = src_exe.parent
-        dst_app_dir = base / "agent"
+        agent_exe = src_app_dir / "SindohScanAgent.exe"
+        target_src_exe = agent_exe if agent_exe.is_file() else src_exe
         is_onedir_bundle = (src_app_dir / "_internal").is_dir()
 
+        # If installed via Inno Setup in Program Files, run SindohScanAgent.exe directly from Program Files
+        # (avoids copying binaries to %LOCALAPPDATA% and looks completely standard to antivirus heuristics).
+        if agent_exe.is_file() and "program files" in str(src_app_dir).lower():
+            return str(agent_exe), None, src_app_dir
+
+        dst_app_dir = base / "agent"
         if src_app_dir != dst_app_dir:
             try:
                 if dst_app_dir.exists():
                     shutil.rmtree(dst_app_dir, ignore_errors=True)
                 dst_app_dir.mkdir(parents=True, exist_ok=True)
                 if is_onedir_bundle:
-                    # --onedir bundle: copy exe + _internal only (never copy arbitrary user folders!)
-                    shutil.copy2(src_exe, dst_app_dir / src_exe.name)
+                    # --onedir bundle: copy agent exe + _internal only (never copy arbitrary user folders!)
+                    shutil.copy2(target_src_exe, dst_app_dir / target_src_exe.name)
                     shutil.copytree(src_app_dir / "_internal", dst_app_dir / "_internal", dirs_exist_ok=True)
                 else:
                     # --onefile single exe: copy ONLY the single .exe file itself (never copy Downloads/Desktop!)
-                    shutil.copy2(src_exe, dst_app_dir / src_exe.name)
-                staged_exe = dst_app_dir / src_exe.name
+                    shutil.copy2(target_src_exe, dst_app_dir / target_src_exe.name)
+                staged_exe = dst_app_dir / target_src_exe.name
                 if staged_exe.exists():
                     return str(staged_exe), None, dst_app_dir
             except Exception:
                 pass
-        return str(src_exe), None, base
+        return str(target_src_exe), None, src_app_dir
 
     # Script mode: copy ftp_scan_server.py into AppData so it never locks the repo/download directory
     src_script = Path(__file__).resolve()
@@ -1194,32 +1201,35 @@ New-NetFirewallRule -DisplayName 'Sindoh D410/D420 Scan Receiver (WebDAV/FTP)' -
         )
     try:
         if sys_name == "windows":
-            vbs_path = (
-                daemon_cwd.parent / "start_scan_daemon.vbs"
-                if daemon_cwd.name == "agent"
-                else daemon_cwd / "start_scan_daemon.vbs"
-            )
-            vbs_cmd = reg_cmd_str.replace('"', '""')
-            vbs_content = (
-                'Set sh = CreateObject("WScript.Shell")\r\n'
-                'Set env = sh.Environment("PROCESS")\r\n'
-                'env("__COMPAT_LAYER") = "RunAsInvoker"\r\n'
-                f'sh.CurrentDirectory = "{daemon_cwd}"\r\n'
-                f'sh.Run "{vbs_cmd}", 0, False\r\n'
-            )
+            # Clean up any legacy VBS launcher & scheduled task from v1.0.12 and earlier
+            # (legacy script-host startup triggered AhnLab Safe Transaction Persistence/VBS.AutoRun.M203)
+            for legacy_vbs in (
+                _get_appdata_dir() / "start_scan_daemon.vbs",
+                daemon_cwd / "start_scan_daemon.vbs",
+            ):
+                try:
+                    if legacy_vbs.exists():
+                        legacy_vbs.unlink()
+                except Exception:
+                    pass
             try:
-                vbs_path.write_text(vbs_content, encoding="utf-8")
+                subprocess.run(
+                    ["schtasks", "/Delete", "/TN", "SindohD410ScanReceiver", "/F"],
+                    capture_output=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
             except Exception:
                 pass
 
             env_copy = os.environ.copy()
-            env_copy["__COMPAT_LAYER"] = "RunAsInvoker"
+            if not py_exe.lower().endswith("sindohscanagent.exe"):
+                env_copy["__COMPAT_LAYER"] = "RunAsInvoker"
             flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
                 subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
             ) | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             subprocess.Popen(cmd, cwd=str(daemon_cwd), env=env_copy, creationflags=flags, close_fds=True)
 
-            run_entry = f'wscript.exe //B //NoLogo "{vbs_path}"' if vbs_path.exists() else reg_cmd_str
+            # Register the non-admin executable directly in HKCU\...\Run (direct native exe, no script wrapper)
             try:
                 import winreg
 
@@ -1229,25 +1239,7 @@ New-NetFirewallRule -DisplayName 'Sindoh D410/D420 Scan Receiver (WebDAV/FTP)' -
                     0,
                     winreg.KEY_SET_VALUE,
                 ) as key:
-                    winreg.SetValueEx(key, "SindohD410ScanReceiver", 0, winreg.REG_SZ, run_entry)
-            except Exception:
-                pass
-            try:
-                subprocess.run(
-                    [
-                        "schtasks",
-                        "/Create",
-                        "/TN",
-                        "SindohD410ScanReceiver",
-                        "/TR",
-                        run_entry,
-                        "/SC",
-                        "ONLOGON",
-                        "/F",
-                    ],
-                    capture_output=True,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
+                    winreg.SetValueEx(key, "SindohD410ScanReceiver", 0, winreg.REG_SZ, reg_cmd_str)
             except Exception:
                 pass
         else:

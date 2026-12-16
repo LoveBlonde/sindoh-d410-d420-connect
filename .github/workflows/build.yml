@@ -24,9 +24,9 @@ jobs:
       - name: Run unit tests (including 3-PC Mock MFP WCD test)
         run: |
           python -m unittest discover -s tests -v
-      - name: Build Windows onedir bundle (exe + _internal, no UPX, with VersionInfo)
+      - name: Build Windows onedir bundle (GUI + non-admin ScanAgent, no UPX, with VersionInfo)
         run: |
-          pyinstaller --noconfirm --onedir --noupx --windowed --uac-admin --version-file version_info.txt --name "D410-D420-Connect" --collect-all customtkinter main.py
+          pyinstaller --noconfirm D410-D420-Connect.spec
       - name: Build Windows Inno Setup Installer (.exe)
         shell: pwsh
         run: |
@@ -41,7 +41,7 @@ jobs:
           if (-not (Test-Path $koreanIsl)) {
             (Get-Content installer.iss) -notmatch 'Korean\.isl' | Set-Content installer.iss
           }
-          $ver = "1.0.10"
+          $ver = "1.0.13"
           if ($env:GITHUB_REF_NAME -match '^v([0-9]+\.[0-9]+\.[0-9]+)') {
             $ver = $Matches[1]
           }

@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.10"
+  #define MyAppVersion "1.0.13"
 #endif
 #define MyAppName "D410-D420-Connect"
 #define MyAppPublisher "LoveBlonde"

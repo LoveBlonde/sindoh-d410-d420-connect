@@ -113,9 +113,9 @@ $run = if ($startup) { $startup.SindohD410ScanReceiver } else { '' }
         results.append(DiagnosticResult("스캔 수신 방화벽", "pass" if allowed else "warning",
             f"TCP {port} 활성 허용 규칙 확인 (외부 접속은 미검증)" if allowed else f"TCP {port} 허용 규칙을 확인하지 못했습니다."))
         command = data.get("Run") or ""
-        # The current installer registers a quoted VBS launcher. Verify it still exists.
+        # Verify the registered startup executable (SindohScanAgent.exe or pythonw.exe) still exists.
         import re
-        launcher = re.search(r'"([^"]+\.vbs)"', command, re.IGNORECASE)
+        launcher = re.search(r'"([^"]+\.(?:exe|vbs))"', command, re.IGNORECASE)
         valid = bool(launcher and Path(launcher.group(1)).is_file())
         results.append(DiagnosticResult("로그인 시 자동 실행", "pass" if valid else "warning",
             "등록 및 실행 파일 존재 확인 (재로그인 동작은 미검증)" if valid else "자동 실행 등록 또는 실행 파일을 확인하지 못했습니다."))

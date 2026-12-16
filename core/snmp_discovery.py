@@ -225,7 +225,7 @@ def _normalize_model_name(raw_text: str) -> tuple[str, bool]:
     cleaned_raw = raw_text.replace("\ufeff", "").replace("_", " ").strip()
     upper = cleaned_raw.upper()
 
-    # 1. Konica Minolta bizhub C-series (e.g. bizhub C225dn, bizhub C230, bizhub C224e, C284e, C368, etc.)
+    # 1. Konica Minolta bizhub C-series (e.g. bizhub C225dn, C230, C224e, C284e, C364e, C258, C308, C368)
     km_match = re.search(r"\b(C[23456][0-9]{2}(?:DN|E|I|N)?)\b", upper)
     if km_match and ("BIZHUB" in upper or "KONICA" in upper or "MINOLTA" in upper or "SINDOH" not in upper):
         code = km_match.group(1)
@@ -237,7 +237,22 @@ def _normalize_model_name(raw_text: str) -> tuple[str, bool]:
             code = code[:-1] + "i"
         return f"KONICA MINOLTA bizhub {code}", True
 
-    # 2. Sindoh D3xx / D4xx / D7xx / N6xx / CMxxxx model codes
+    # 1b. Konica Minolta bizhub monochrome numeric series (e.g. bizhub 287, 367, 128, 136, 227, 284e, 308e)
+    if "BIZHUB" in upper or "KONICA" in upper or "MINOLTA" in upper:
+        km_mono_match = re.search(r"\bBIZHUB\s+([1234567][0-9]{2}(?:DN|E|I|N)?)\b", upper)
+        if not km_mono_match:
+            km_mono_match = re.search(r"\b(128|136|226|227|266|287|306|308|367|368|458|558)(?:DN|E|I|N)?\b", upper)
+        if km_mono_match:
+            code = km_mono_match.group(0).replace("BIZHUB", "").strip()
+            if code.endswith("DN"):
+                code = code[:-2] + "dn"
+            elif code.endswith("E"):
+                code = code[:-1] + "e"
+            elif code.endswith("I"):
+                code = code[:-1] + "i"
+            return f"KONICA MINOLTA bizhub {code}", True
+
+    # 2. Sindoh D3xx / D4xx / D7xx / N4xx-N7xx / CMxxxx model codes (D410, D420, D422, N600, etc.)
     match = re.search(
         r"(D3[0-9]{2}[A-Z]?|D4[0-9]{2}[A-Z]?|D7[0-9]{2}[A-Z]?|N[4567][0-9]{2}[A-Z]?|CM[23456][0-9]{3})",
         upper,
@@ -253,7 +268,14 @@ def _normalize_model_name(raw_text: str) -> tuple[str, bool]:
 
     if "BIZHUB" in upper or "KONICA" in upper or "MINOLTA" in upper or "SINDOH" in upper:
         cleaned = re.sub(r"\s+", " ", cleaned_raw).strip()
-        is_target = any(k in upper for k in ("BIZHUB", "D3", "D4", "D7", "N6", "224", "225", "230", "284", "227", "287", "CM"))
+        is_target = any(
+            k in upper
+            for k in (
+                "BIZHUB", "D3", "D4", "D7", "N6", "CM",
+                "224", "225", "230", "284", "364", "258", "308", "368",
+                "227", "287", "367", "128", "136",
+            )
+        )
         return cleaned[:45], is_target
 
     return cleaned_raw[:45] or "Network MFP", False
@@ -354,7 +376,11 @@ def probe_single_ip(ip: str, timeout: float = 0.28) -> Optional[DiscoveredDevice
         # Filter to printers / MFPs
         if any(
             k in combined.upper()
-            for k in ("SINDOH", "BIZHUB", "D3", "D4", "D7", "C224", "C225", "C230", "22C-", "28C-", "KONICA", "MINOLTA", "PRINTER", "MFP", "SERIES", "PCL", "LEXMARK")
+            for k in (
+                "SINDOH", "BIZHUB", "D3", "D4", "D7", "N600",
+                "C224", "C225", "C230", "C284", "C364", "C258", "C308", "C368",
+                "22C-", "28C-", "KONICA", "MINOLTA", "PRINTER", "MFP", "SERIES", "PCL", "LEXMARK",
+            )
         ) or OID_HR_DEVICE_DESCR in snmp_data or OID_PRT_GENERAL_PRINTER_NAME in snmp_data:
             model_name, is_target = _normalize_model_name(f"{raw_model} {sys_descr}")
             if not is_target and raw_model:

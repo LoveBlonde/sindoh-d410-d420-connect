@@ -5,6 +5,7 @@ __pycache__/
 build/
 dist/
 *.spec
+!D410-D420-Connect.spec
 .venv/
 venv/
 .python/
