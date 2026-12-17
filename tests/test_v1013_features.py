@@ -76,5 +76,55 @@ class NonVbsPersistenceTests(unittest.TestCase):
             self.assertEqual(by_name["로그인 시 자동 실행"], "pass")
 
 
+class BizhubUpdRoutingTests(unittest.TestCase):
+    def test_bizhub_routes_to_konica_universal_pcl_driver(self):
+        from core.printer_installer import (
+            _is_konica_bizhub_model,
+            _is_monochrome_model,
+            install_printer_windows,
+        )
+
+        self.assertTrue(_is_konica_bizhub_model("KONICA MINOLTA bizhub C224e"))
+        self.assertTrue(_is_konica_bizhub_model("KONICA MINOLTA bizhub 287"))
+        self.assertFalse(_is_konica_bizhub_model("SINDOH D410 Series"))
+        self.assertFalse(_is_monochrome_model("KONICA MINOLTA bizhub C224e"))
+        self.assertTrue(_is_monochrome_model("KONICA MINOLTA bizhub 287"))
+        self.assertTrue(_is_monochrome_model("SINDOH N600 Series"))
+
+        with tempfile.TemporaryDirectory() as folder:
+            x64 = Path(folder) / "win_x64"
+            x64.mkdir()
+            inf = x64 / "KOAWOJ__.inf"
+            inf.write_text(
+                '"KONICA MINOLTA Universal PCL" = KOAWOJ\n'
+                '"KONICA MINOLTA Universal PCL v3.9.13" = KOAWOJ\n',
+                encoding="utf-8",
+            )
+
+            def fake_run(args, **kwargs):
+                if args[0] == "pnputil.exe":
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                script = Path(args[-1]).read_text(encoding="utf-8-sig")
+                self.assertIn("KONICA MINOLTA Universal PCL v3.9.13", script)
+                self.assertIn("-PaperSize A4", script)
+                self.assertIn("-Color $true", script)
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout="SUCCESS_DRIVER=KONICA MINOLTA Universal PCL v3.9.13",
+                    stderr="",
+                )
+
+            with patch("core.printer_installer.ensure_driver_package", return_value=inf) as pkg, \
+                 patch("core.printer_installer.subprocess.run", side_effect=fake_run):
+                res = install_printer_windows(
+                    "192.0.2.24",
+                    "KONICA MINOLTA bizhub C224e",
+                    device_model="KONICA MINOLTA bizhub C224e",
+                )
+            self.assertTrue(res.success)
+            self.assertEqual(res.driver_used, "KONICA MINOLTA Universal PCL v3.9.13")
+            pkg.assert_called_once_with(None, log_cb=None, prefer_default=True, driver_family="km_upd")
+
+
 if __name__ == "__main__":
     unittest.main()

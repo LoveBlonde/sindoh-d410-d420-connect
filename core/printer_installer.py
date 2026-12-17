@@ -27,6 +27,26 @@ from typing import Callable, List, Optional
 
 SINDOH_DEFAULT_DRV_API_WIN = "https://sindohconnect.sindoh.com/api/public/files/download/1OkhnJ7zwhcqAKZp3TUJL5PnkUZA1sKB"
 SINDOH_DEFAULT_DRV_API_MAC = "https://sindohconnect.sindoh.com/api/public/files/download/4g1wp37A6GtEWOAEbjFpY6LiVvTqQVpu"
+KM_UPD_PCL6_WIN_URL = (
+    "https://public.integration.yamayuri.kiku8101.com/publicdownload/download"
+    "?fileId=052EC7D2-4F05-46EA-A0CE-FB3E7B843C39"
+)
+
+
+def _is_konica_bizhub_model(model_text: str) -> bool:
+    upper = (model_text or "").upper()
+    if "SINDOH" in upper:
+        return False
+    return any(k in upper for k in ("BIZHUB", "KONICA", "MINOLTA"))
+
+
+def _is_monochrome_model(model_text: str) -> bool:
+    upper = (model_text or "").upper()
+    if re.search(r"\bN[456789][0-9]{2}\b", upper) or "MF SERIES" in upper or "MONO" in upper:
+        return True
+    if _is_konica_bizhub_model(upper) and re.search(r"\bBIZHUB\s+[1234567][0-9]{2}", upper):
+        return True
+    return False
 
 # 11,664-byte DEVMODE template (GZIP + Base64) for "SINDOH D470/D740/CM Series PCL":
 #   - Color=Auto/Color (dmColor=2), Duplex=OneSided (dmDuplex=1)
@@ -229,10 +249,37 @@ def ensure_driver_package(
     custom_path: Optional[str] = None,
     log_cb: Optional[Callable[[str], None]] = None,
     prefer_default: bool = False,
+    driver_family: str = "sindoh",
 ) -> Optional[Path]:
-    """Find or download the KM/Sindoh PCL driver package."""
+    """Find or download the Sindoh KM PCL or Konica Minolta Universal PCL6 driver package."""
+    drv_root = get_project_drivers_dir()
+    sys_name = platform.system().lower()
+
+    if driver_family == "km_upd" and sys_name == "windows" and not custom_path:
+        target_zip = drv_root / "windows" / "KM_UPD_PCL6.zip"
+        if target_zip.is_file() and zipfile.is_zipfile(target_zip):
+            if log_cb:
+                log_cb(f"로컬 코니카미놀타 통합 드라이버 확인됨: {target_zip.name}")
+            return target_zip
+        try:
+            if log_cb:
+                log_cb("코니카미놀타 공식 Universal PCL6 통합 드라이버(약 98MB)를 다운로드하는 중...")
+            req = urllib.request.Request(KM_UPD_PCL6_WIN_URL, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=120.0) as resp:
+                target_zip.write_bytes(resp.read())
+            if target_zip.exists() and zipfile.is_zipfile(target_zip):
+                if log_cb:
+                    log_cb(f"코니카미놀타 통합 드라이버 다운로드 완료 ({target_zip.stat().st_size // (1024*1024)}MB)")
+                return target_zip
+            target_zip.unlink(missing_ok=True)
+        except Exception as e:
+            target_zip.unlink(missing_ok=True)
+            if log_cb:
+                log_cb(f"코니카미놀타 통합 드라이버 다운로드 실패: {e}")
+        return None
+
     if prefer_default:
-        cached = get_project_drivers_dir() / "windows" / "KM_Default_Driver.zip"
+        cached = drv_root / "windows" / "KM_Default_Driver.zip"
         existing = cached if cached.is_file() and zipfile.is_zipfile(cached) else None
     else:
         existing = find_local_driver_source(custom_path)
@@ -241,8 +288,6 @@ def ensure_driver_package(
             log_cb(f"로컬 드라이버 패키지 확인됨: {existing.name}")
         return existing
 
-    drv_root = get_project_drivers_dir()
-    sys_name = platform.system().lower()
     api_url = SINDOH_DEFAULT_DRV_API_WIN if sys_name == "windows" else SINDOH_DEFAULT_DRV_API_MAC
     target_sub = "windows" if sys_name == "windows" else "macos"
     target_zip = drv_root / target_sub / "KM_Default_Driver.zip"
@@ -332,24 +377,39 @@ def install_printer_windows(
     custom_driver_path: Optional[str] = None,
     log_cb: Optional[Callable[[str], None]] = None,
     dry_run: bool = False,
+    device_model: str = "",
 ) -> InstallStepResult:
     """
     Install printer on Windows using pnputil + PowerShell PrintManagement cmdlets.
-    Mirrors SindohConnect's exact Windows installation pipeline while adding D410/D410s/D420 support.
+    - For Sindoh models: installs `SINDOH D470/D740/CM Series PCL` with verified clean DEVMODE & ExcelJobCtrl=0.
+    - For native Konica Minolta `bizhub` models: installs official `KONICA MINOLTA Universal PCL` (UPD v3.9.13).
     """
     def log(msg: str) -> None:
         if log_cb:
             log_cb(msg)
 
     port_name = f"IP_{ip}"
+    model_hint = device_model or printer_name
+    use_km_upd = (not custom_driver_path) and _is_konica_bizhub_model(model_hint)
+    is_mono = _is_monochrome_model(model_hint)
     log(f"[Windows] 프린터 설치 준비: {printer_name} ({port_name})")
 
     require_km = not custom_driver_path
-    if require_km:
-        log("기존 설치 드라이버 대신 기본 KM 패키지를 설치합니다.")
-    src = ensure_driver_package(custom_driver_path, log_cb=log_cb, prefer_default=require_km)
-    if require_km and not src:
-        return InstallStepResult(False, "KM 드라이버 패키지 준비 실패", "기본 KM 패키지를 다운로드할 수 없습니다. 인터넷 연결을 확인해 주세요.")
+    if use_km_upd:
+        log("코니카미놀타 bizhub 기종 감지됨 → 공식 KONICA MINOLTA Universal PCL6 통합 드라이버를 설치합니다.")
+        src = ensure_driver_package(custom_driver_path, log_cb=log_cb, prefer_default=True, driver_family="km_upd")
+        if not src:
+            return InstallStepResult(
+                False,
+                "코니카미놀타 드라이버 다운로드 실패",
+                "KONICA MINOLTA Universal PCL6 패키지를 다운로드할 수 없습니다. 인터넷 연결을 확인해 주세요.",
+            )
+    else:
+        if require_km:
+            log("기존 설치 드라이버 대신 기본 KM 패키지를 설치합니다.")
+        src = ensure_driver_package(custom_driver_path, log_cb=log_cb, prefer_default=require_km)
+        if require_km and not src:
+            return InstallStepResult(False, "KM 드라이버 패키지 준비 실패", "기본 KM 패키지를 다운로드할 수 없습니다. 인터넷 연결을 확인해 주세요.")
     extracted_dir: Optional[Path] = None
     inf_files: List[Path] = []
     candidate_driver_names: List[str] = []
@@ -367,13 +427,33 @@ def install_printer_windows(
             elif src.is_dir():
                 inf_files = _filter_real_files(list(src.rglob("*.inf")))
 
+        # Prefer x64 INF when both win_x64 and win_x86 are present (e.g. Konica Minolta UPD ZIP)
+        if len(inf_files) > 1:
+            is_64 = "64" in platform.machine() or os.environ.get("PROCESSOR_ARCHITECTURE", "").endswith("64")
+            preferred = [p for p in inf_files if ("x64" in str(p).lower() if is_64 else "x86" in str(p).lower())]
+            if preferred:
+                inf_files = preferred
+
         for inf in inf_files:
             parsed = parse_inf_driver_names(inf)
             for n in parsed:
                 if n not in candidate_driver_names:
                     candidate_driver_names.append(n)
 
-        if require_km:
+        if use_km_upd:
+            km_upd_candidates = [
+                n for n in candidate_driver_names if "KONICA MINOLTA UNIVERSAL PCL" in n.upper()
+            ]
+            # Prefer versioned name (e.g. KONICA MINOLTA Universal PCL v3.9.13) first, then unversioned
+            km_upd_candidates.sort(key=lambda s: ("v3." not in s.lower(), len(s)))
+            if not km_upd_candidates:
+                return InstallStepResult(
+                    False,
+                    "코니카미놀타 드라이버 확인 실패",
+                    "패키지에 KONICA MINOLTA Universal PCL 드라이버가 없습니다.",
+                )
+            candidate_driver_names = km_upd_candidates
+        elif require_km:
             km_driver = "SINDOH D470/D740/CM Series PCL"
             if km_driver not in candidate_driver_names:
                 return InstallStepResult(False, "KM 드라이버 패키지 확인 실패", "패키지에 SINDOH D470/D740/CM Series PCL 드라이버가 없습니다.")
@@ -474,10 +554,13 @@ if (Get-Printer -Name $printerName -ErrorAction SilentlyContinue) {{
 
 Add-Printer -Name $printerName -DriverName $chosenDriver -PortName $portName -ErrorAction Stop
 try {{
-    Set-PrintConfiguration -PrinterName $printerName -Color $true -DuplexingMode OneSided -ErrorAction SilentlyContinue
+    Set-PrintConfiguration -PrinterName $printerName -Color ${'false' if is_mono else 'true'} -DuplexingMode OneSided -PaperSize A4 -ErrorAction SilentlyContinue
 }} catch {{}}
 try {{
-    Set-PrintConfiguration -PrinterName $printerName -Color $true -ErrorAction SilentlyContinue
+    Set-PrintConfiguration -PrinterName $printerName -Color ${'false' if is_mono else 'true'} -DuplexingMode OneSided -ErrorAction SilentlyContinue
+}} catch {{}}
+try {{
+    Set-PrintConfiguration -PrinterName $printerName -Color ${'false' if is_mono else 'true'} -ErrorAction SilentlyContinue
 }} catch {{}}
 
 # Apply KM/Sindoh PCL DEVMODE; Excel's separate UI preference is set below.
@@ -738,6 +821,7 @@ def install_printer_cross_platform(
     custom_driver_path: Optional[str] = None,
     log_cb: Optional[Callable[[str], None]] = None,
     dry_run: bool = False,
+    device_model: str = "",
 ) -> InstallStepResult:
     """Dispatch printer installation according to current OS (Windows vs macOS)."""
     sys_name = platform.system().lower()
@@ -749,6 +833,7 @@ def install_printer_cross_platform(
             custom_driver_path=custom_driver_path,
             log_cb=log_cb,
             dry_run=dry_run,
+            device_model=device_model,
         )
     elif sys_name == "darwin":
         return install_printer_macos(

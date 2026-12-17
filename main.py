@@ -290,7 +290,7 @@ class D410ConnectApp(ctk.CTk):
         os_tag = "Windows" if platform.system().lower() == "windows" else "macOS"
         footer_lbl = ctk.CTkLabel(
             self.sidebar,
-            text=f"v1.0.14 ({os_tag})\nSINDOH / bizhub Open Installer",
+            text=f"v1.0.15 ({os_tag})\nSINDOH / bizhub Open Installer",
             font=ctk.CTkFont(family=self.font_family, size=11),
             text_color="#8B95A1",
             justify="left",
@@ -1315,6 +1315,7 @@ class D410ConnectApp(ctk.CTk):
                             custom_driver_path=custom_drv,
                             log_cb=log_safe,
                             dry_run=dry_run,
+                            device_model=dev.model,
                         )
                         self.printer_result_text = f"{res_p.title} — {res_p.detail}"
                         self.printer_install_ok = res_p.success
