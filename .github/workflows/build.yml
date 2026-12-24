@@ -41,7 +41,7 @@ jobs:
           if (-not (Test-Path $koreanIsl)) {
             (Get-Content installer.iss) -notmatch 'Korean\.isl' | Set-Content installer.iss
           }
-          $ver = "1.0.15"
+          $ver = "1.0.16"
           if ($env:GITHUB_REF_NAME -match '^v([0-9]+\.[0-9]+\.[0-9]+)') {
             $ver = $Matches[1]
           }

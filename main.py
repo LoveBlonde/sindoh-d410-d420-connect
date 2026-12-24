@@ -121,9 +121,9 @@ from core.scanner_installer import (
     get_client_ip_for_mfp,
     get_default_scan_folder,
 )
-from core.browser_xslt import configure_browser_xslt_windows
 from core.diag_mailer import save_and_send_diagnostic_report
 from core.diagnostics import DiagnosticResult, run_installation_checks
+from core.wcd_xslt_proxy import WcdXsltProxyServer, save_last_mfp_info
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -191,19 +191,17 @@ class D410ConnectApp(ctk.CTk):
         self.pc_password_var = tk.StringVar(value="")
         self.mfp_admin_pw_var = tk.StringVar(value="")
         self.custom_driver_path_var = tk.StringVar(value="")
-        self.enable_browser_xslt_var = tk.BooleanVar(value=True)
         self.dry_run_var = tk.BooleanVar(value=False)
 
         # Execution Logs & Results (Step 4 & 5)
         self.install_logs: List[str] = []
         self.printer_result_text: str = ""
         self.scan_result_text: str = ""
-        self.browser_xslt_result_text: str = ""
         self.diagnostic_results: List[DiagnosticResult] = []
         self.printer_install_ok = False
         self.scan_install_ok = False
-        self.browser_xslt_ok = False
         self.install_running: bool = False
+        self._xslt_proxy: Optional[WcdXsltProxyServer] = None
 
         self._build_layout()
         self._show_step(1)  # Start on "설치 유형 선택하기" just like the screenshot (and allow going back to 환영합니다)
@@ -290,7 +288,7 @@ class D410ConnectApp(ctk.CTk):
         os_tag = "Windows" if platform.system().lower() == "windows" else "macOS"
         footer_lbl = ctk.CTkLabel(
             self.sidebar,
-            text=f"v1.0.15 ({os_tag})\nSINDOH / bizhub Open Installer",
+            text=f"v1.0.16 ({os_tag})\nSINDOH / bizhub Open Installer",
             font=ctk.CTkFont(family=self.font_family, size=11),
             text_color="#8B95A1",
             justify="left",
@@ -1145,36 +1143,6 @@ class D410ConnectApp(ctk.CTk):
 
             self._on_scan_protocol_changed(self.scan_protocol_var.get())
 
-        # 3. Chrome & Edge XSLT Auto-Setup Checkbox (Windows only)
-        if platform.system().lower() == "windows":
-            xslt_card = ctk.CTkFrame(
-                scroll,
-                fg_color=COLOR_CARD_SELECTED_BG,
-                corner_radius=8,
-                border_width=1,
-                border_color=COLOR_CARD_BORDER,
-            )
-            xslt_card.pack(fill="x", pady=(0, 10))
-
-            ctk.CTkCheckBox(
-                xslt_card,
-                text="크롬·엣지 복합기 관리자 페이지(XSLT) 자동 지원 설정 (권장)",
-                variable=self.enable_browser_xslt_var,
-                font=ctk.CTkFont(family=self.font_family, size=13, weight="bold"),
-                text_color=COLOR_TEXT_DARK,
-                fg_color=COLOR_PRIMARY,
-            ).pack(fill="x", padx=18, pady=(12, 4))
-
-            ctk.CTkLabel(
-                xslt_card,
-                text="최신 크롬·엣지에서 복합기 IP 주소 입력 시 관리자 페이지가 빈 화면으로 뜨는 문제를 해결하기 위해\nXSLT Polyfill 공식 확장 프로그램을 자동 설치하도록 정책을 설정합니다. (브라우저 재시작 후 적용)",
-                font=ctk.CTkFont(family=self.font_family, size=11),
-                text_color=COLOR_TEXT_SUB,
-                justify="left",
-                anchor="w",
-                wraplength=540,
-            ).pack(fill="x", padx=44, pady=(0, 12))
-
         # Test Mode Checkbox
         sim_row = ctk.CTkFrame(scroll, fg_color="transparent")
         sim_row.pack(fill="x", padx=4, pady=(2, 4))
@@ -1290,7 +1258,6 @@ class D410ConnectApp(ctk.CTk):
         pc_user = self.pc_username_var.get().strip()
         pc_pw = self.pc_password_var.get()
         admin_pw = self.mfp_admin_pw_var.get()
-        enable_xslt = self.enable_browser_xslt_var.get()
         dry_run = self.dry_run_var.get()
 
         def log_safe(m: str) -> None:
@@ -1299,11 +1266,9 @@ class D410ConnectApp(ctk.CTk):
         def worker() -> None:
             self.printer_result_text = ""
             self.scan_result_text = ""
-            self.browser_xslt_result_text = ""
             self.diagnostic_results = []
             self.printer_install_ok = False
             self.scan_install_ok = False
-            self.browser_xslt_ok = False
             scan_result = None
             try:
                 if mode in ("both", "printer"):
@@ -1342,14 +1307,9 @@ class D410ConnectApp(ctk.CTk):
                         log_safe(f"스캔 설정 중 예외 발생: {es}")
                         self.scan_result_text = f"스캔 설정 오류 — {es}"
 
-                if enable_xslt and platform.system().lower() == "windows":
-                    try:
-                        res_x = configure_browser_xslt_windows(log_cb=log_safe, dry_run=dry_run)
-                        self.browser_xslt_result_text = f"{res_x.title} — {res_x.detail}"
-                        self.browser_xslt_ok = res_x.success
-                    except Exception as ex:
-                        log_safe(f"브라우저 XSLT 설정 중 예외 발생: {ex}")
-                        self.browser_xslt_result_text = f"브라우저 XSLT 오류 — {ex}"
+                if not dry_run and dev.ip:
+                    save_last_mfp_info(dev.ip, dev.model, dev.web_scheme)
+                    log_safe(f"바탕화면 '복합기 관리자 페이지' 기본 IP 저장 완료 ({dev.ip})")
 
                 log_safe("설치 후 자동 점검을 시작합니다. 실제 인쇄나 복합기 스캔은 실행하지 않습니다.")
                 try:
@@ -1449,27 +1409,6 @@ class D410ConnectApp(ctk.CTk):
                 justify="left",
             ).pack(side="left", fill="x", expand=True)
 
-        if self.browser_xslt_result_text:
-            row_x = ctk.CTkFrame(summary_card, fg_color="transparent")
-            row_x.pack(fill="x", padx=20, pady=(4, 16))
-            ctk.CTkLabel(
-                row_x,
-                text="✓ 웹관리자 XSLT:" if self.browser_xslt_ok else "! 웹관리자 XSLT:",
-                font=ctk.CTkFont(family=self.font_family, size=14, weight="bold"),
-                text_color=COLOR_SUCCESS if self.browser_xslt_ok else COLOR_WARN,
-                width=120,
-                anchor="w",
-            ).pack(side="left")
-            ctk.CTkLabel(
-                row_x,
-                text=self.browser_xslt_result_text,
-                font=ctk.CTkFont(family=self.font_family, size=13),
-                text_color=COLOR_TEXT_DARK,
-                anchor="w",
-                wraplength=460,
-                justify="left",
-            ).pack(side="left", fill="x", expand=True)
-
         if self.diagnostic_results:
             ctk.CTkLabel(
                 complete_body, text="자동 점검 및 남은 확인 항목",
@@ -1557,9 +1496,19 @@ class D410ConnectApp(ctk.CTk):
     def _open_mfp_webpage(self) -> None:
         if not self.selected_device:
             return
+        save_last_mfp_info(self.selected_device.ip, self.selected_device.model, self.selected_device.web_scheme)
+        # If installed alongside SindohAdminViewer.exe, launch it so the proxy stays alive even after closing the wizard
+        if getattr(sys, "frozen", False) and platform.system().lower() == "windows":
+            viewer_exe = Path(sys.executable).resolve().parent / "SindohAdminViewer.exe"
+            if viewer_exe.is_file():
+                subprocess.Popen([str(viewer_exe), "--ip", self.selected_device.ip])
+                return
         import webbrowser
 
-        webbrowser.open(f"http://{self.selected_device.ip}")
+        if self._xslt_proxy is None:
+            self._xslt_proxy = WcdXsltProxyServer()
+        proxy_url = self._xslt_proxy.start(self.selected_device.ip, self.selected_device.web_scheme)
+        webbrowser.open_new(proxy_url)
 
     # ─────────────────────────────────────────────────────────────────────────
     # Navigation Handlers

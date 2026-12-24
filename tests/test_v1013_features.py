@@ -126,5 +126,83 @@ class BizhubUpdRoutingTests(unittest.TestCase):
             pkg.assert_called_once_with(None, log_cb=None, prefer_default=True, driver_family="km_upd")
 
 
+class WcdXsltProxyTests(unittest.TestCase):
+    def test_xslt_proxy_transforms_xml_with_include_to_html(self):
+        import http.server
+        import threading
+        import urllib.request
+        from core.wcd_xslt_proxy import WcdXsltProxyServer
+
+        class MockMfpHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/wcd/top.xml":
+                    body = (
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<?xml-stylesheet type="text/xsl" href="top.xsl"?>'
+                        "<MFP><ProductName>bizhub C224e</ProductName></MFP>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/xml; charset=utf-8")
+                    self.send_header("Set-Cookie", "ID=abc123; Path=/; Secure")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/wcd/top.xsl":
+                    body = (
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+                        '<xsl:include href="common.xsl"/>'
+                        '<xsl:template match="/MFP"><html><body><h1><xsl:value-of select="ProductName"/></h1>'
+                        '<xsl:call-template name="footer"/></body></html></xsl:template>'
+                        "</xsl:stylesheet>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/xsl; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/wcd/common.xsl":
+                    body = (
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+                        '<xsl:template name="footer"><p>WCD_OK</p></xsl:template>'
+                        "</xsl:stylesheet>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/xsl; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        mfp = http.server.HTTPServer(("127.0.0.1", 0), MockMfpHandler)
+        mfp_port = mfp.server_address[1]
+        t = threading.Thread(target=mfp.serve_forever, daemon=True)
+        t.start()
+
+        proxy = WcdXsltProxyServer()
+        try:
+            proxy_base = proxy.start(target_ip=f"127.0.0.1:{mfp_port}", scheme="http")
+            with urllib.request.urlopen(f"{proxy_base}wcd/top.xml", timeout=5) as resp:
+                ct = resp.headers.get("Content-Type", "")
+                sc = resp.headers.get("Set-Cookie", "")
+                html = resp.read().decode("utf-8")
+            self.assertIn("text/html", ct.lower())
+            self.assertIn("<h1>bizhub C224e</h1>", html)
+            self.assertIn("<p>WCD_OK</p>", html)
+            self.assertIn("ID=abc123", sc)
+            self.assertNotIn("Secure", sc)
+        finally:
+            proxy.stop()
+            mfp.shutdown()
+            mfp.server_close()
+            t.join(timeout=2)
+
+
 if __name__ == "__main__":
     unittest.main()

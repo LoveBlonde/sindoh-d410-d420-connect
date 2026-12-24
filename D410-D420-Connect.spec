@@ -61,6 +61,35 @@ exe_agent = EXE(
     version="version_info_agent.txt",
 )
 
+# 3. Standalone Non-Admin MFP Admin Page Viewer (Built-in XSLT Reverse Proxy, zero UAC prompt!)
+a_viewer = Analysis(
+    ["admin_viewer.py"],
+    pathex=[],
+    binaries=ctk_binaries,
+    datas=ctk_datas,
+    hiddenimports=ctk_hiddenimports + ["lxml.etree", "lxml._elementpath"],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+)
+pyz_viewer = PYZ(a_viewer.pure)
+exe_viewer = EXE(
+    pyz_viewer,
+    a_viewer.scripts,
+    [],
+    exclude_binaries=True,
+    name="SindohAdminViewer",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    uac_admin=False,
+    version="version_info_viewer.txt",
+)
+
 coll = COLLECT(
     exe_gui,
     a_gui.binaries,
@@ -68,6 +97,9 @@ coll = COLLECT(
     exe_agent,
     a_agent.binaries,
     a_agent.datas,
+    exe_viewer,
+    a_viewer.binaries,
+    a_viewer.datas,
     strip=False,
     upx=False,
     name="D410-D420-Connect",
